@@ -11,10 +11,13 @@ import type {
 
 class ToolError extends Error {}
 
-export const READ_ONLY: ToolName[] = ['listar_secoes', 'ler_secao', 'ver_foto'];
+export const READ_ONLY: ToolName[] = [
+  'listar_secoes', 'ler_secao', 'ver_foto',
+  'buscar_documentos', 'listar_secoes_de_documento', 'ler_secao_de_documento', 'ver_foto_de_documento',
+];
 const MUTATING: ToolName[] = [
   'criar_secao', 'editar_secao', 'renomear_secao', 'mover_secao', 'apagar_secao',
-  'editar_metadados', 'anexar_fotos_na_secao', 'editar_legenda', 'remover_foto',
+  'editar_metadados', 'anexar_fotos_na_secao', 'editar_legenda', 'remover_foto', 'criar_secoes_a_partir_de',
 ];
 
 export const isReadOnlyTool = (name: string): boolean => READ_ONLY.includes(name as ToolName);
@@ -136,6 +139,15 @@ interface Plan {
 /** Valida e descreve a mudanca sem tocar no documento. */
 function plan(tool: ToolName, a: Record<string, any>, state: DocState, ctx: ToolContext): Plan {
   switch (tool) {
+    case 'criar_secoes_a_partir_de': {
+      const ref = requireLoadedRef(ctx, a.doc_id);
+      if (!ref.sections.length) throw new ToolError('O documento modelo nao tem secoes.');
+      return {
+        summary: `Criar ${ref.sections.length} secao(oes) vazias a partir da estrutura de ${q(cut(ref.title))}`,
+        destructive: false,
+        after: ref.sections.map((s, i) => `${i + 1}. ${s.title || '(sem titulo)'} (${s.type === 'photos' ? 'fotos' : 'texto'})`).join('\n'),
+      };
+    }
     case 'criar_secao': {
       const titulo = str(a.titulo, 'titulo');
       if (a.tipo !== 'text' && a.tipo !== 'photos') throw new ToolError("Argumento 'tipo' deve ser 'text' ou 'photos'.");
@@ -232,6 +244,21 @@ function checkFotos(fotos: any, ctx: ToolContext): { anexo_id: string; legenda: 
   });
 }
 
+function requireDocs(ctx: ToolContext) {
+  if (!ctx.docs) throw new ToolError('A leitura de outros documentos nao esta disponivel nesta sessao.');
+  return ctx.docs;
+}
+
+function requireLoadedRef(ctx: ToolContext, docId: any) {
+  const docs = requireDocs(ctx);
+  const id = str(docId, 'doc_id').trim();
+  const ref = docs.cached(id);
+  if (!ref) throw new ToolError('Documento modelo ainda nao foi lido. Chame listar_secoes_de_documento com este doc_id antes.');
+  return ref;
+}
+
+const MAX_READ_CHARS = 20000;
+
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 // ------------------------------------------------------------------ API
@@ -294,6 +321,12 @@ export async function executeTool(proposal: Proposal, ctx: ToolContext): Promise
         const r = applyEdit(section, a);
         ctx.bridge.update(s => ({ ...s, sections: s.sections.map(x => (x.id === section.id ? { ...x, content: r.content } : x)) }));
         return ok({ sucesso: true, secao_id: section.id, modo: r.modo, tamanho_conteudo: r.content.length });
+      }
+      case 'criar_secoes_a_partir_de': {
+        const ref = requireLoadedRef(ctx, a.doc_id);
+        const novas: DocSection[] = ref.sections.map(x => ({ id: nextId(), title: x.title, type: x.type, content: '', items: [] }));
+        ctx.bridge.update(s => ({ ...s, sections: [...s.sections, ...novas] }));
+        return ok({ sucesso: true, secoes_criadas: novas.map(n => ({ secao_id: n.id, titulo: n.title, tipo: n.type })) });
       }
       case 'renomear_secao': {
         const { section } = getSection(state, a.id);
@@ -420,6 +453,63 @@ export async function executeReadOnly(call: ToolCall, ctx: ToolContext): Promise
               'A imagem do documento esta comprimida (800px), entao detalhes finos podem estar perdidos. O original so esta disponivel se tiver sido anexado no chat.',
           }),
           images: [{ type: 'image', attachmentId: `doc_${section.id}_${foto.id}`, mediaType: m[1], data: m[2] }],
+        };
+      }
+      case 'buscar_documentos': {
+        const docs = requireDocs(ctx);
+        const lista = await docs.search({
+          texto: typeof a.texto === 'string' ? a.texto : undefined,
+          tipo: typeof a.tipo === 'string' ? a.tipo : undefined,
+          de: typeof a.de === 'string' ? a.de : undefined,
+          ate: typeof a.ate === 'string' ? a.ate : undefined,
+          limite: typeof a.limite === 'number' ? a.limite : undefined,
+        });
+        return ok({
+          total: lista.length,
+          documentos: lista.map(d => ({ doc_id: d.id, titulo: d.title, tipo: d.typeName, data_evento: d.eventDate, atualizado_em: d.updatedAt, status: d.status })),
+        });
+      }
+      case 'listar_secoes_de_documento': {
+        const doc = await requireDocs(ctx).load(str(a.doc_id, 'doc_id').trim());
+        return ok({
+          doc_id: doc.id,
+          titulo: doc.title,
+          tipo_documento: doc.typeName,
+          descricao: doc.description,
+          data_evento: doc.eventDate,
+          secoes: doc.sections.map((s, i) => ({
+            posicao: i + 1, id: s.id, titulo: s.title, tipo: s.type,
+            resumo: cut(plain(s.content ?? ''), 120), num_fotos: (s.items ?? []).length,
+          })),
+        });
+      }
+      case 'ler_secao_de_documento': {
+        const doc = await requireDocs(ctx).load(str(a.doc_id, 'doc_id').trim());
+        const { section } = getSection({ ...state, sections: doc.sections }, a.secao_id, 'secao_id');
+        const conteudo = section.content ?? '';
+        return ok({
+          doc_id: doc.id,
+          id: section.id,
+          titulo: section.title,
+          tipo: section.type,
+          conteudo: conteudo.length > MAX_READ_CHARS ? conteudo.slice(0, MAX_READ_CHARS) : conteudo,
+          ...(conteudo.length > MAX_READ_CHARS ? { aviso: `Conteudo truncado em ${MAX_READ_CHARS} de ${conteudo.length} caracteres.` } : {}),
+          fotos: (section.items ?? []).map(p => ({ foto_id: p.id, legenda: p.caption })),
+        });
+      }
+      case 'ver_foto_de_documento': {
+        const doc = await requireDocs(ctx).load(str(a.doc_id, 'doc_id').trim());
+        const { section } = getSection({ ...state, sections: doc.sections }, a.secao_id, 'secao_id');
+        const foto = getPhoto(section, a.foto_id);
+        const m = /^data:([^;,]+);base64,(.*)$/s.exec(foto.url ?? '');
+        if (!m) throw new ToolError('A foto nao esta em formato data URL e nao pode ser enviada ao modelo.');
+        return {
+          ok: true,
+          output: JSON.stringify({
+            doc_id: doc.id, secao_id: section.id, foto_id: foto.id, legenda: foto.caption,
+            aviso: 'A imagem do documento esta comprimida, entao detalhes finos podem estar perdidos.',
+          }),
+          images: [{ type: 'image', attachmentId: `ref_${section.id}_${foto.id}`, mediaType: m[1], data: m[2] }],
         };
       }
       default:

@@ -2,10 +2,28 @@ import assert from 'node:assert/strict';
 import { executeReadOnly, executeTool, planTool, sanitizeHtml } from './tools';
 import { ProposalManager } from './proposals';
 import { getToolsForMode, TOOL_DEFINITIONS } from './toolDefinitions';
-import type { DocState, ToolContext, ToolCall } from './types';
+import { summarizeRefs } from './prompt';
+import type { DocReader, DocState, LoadedDoc, ToolContext, ToolCall } from './types';
 
 let state: DocState = { title: 'T', description: 'D', eventDate: '2026-01-01', typeName: 'X', sections: [] };
 let editable = true;
+const refDoc: LoadedDoc = {
+  id: 'ref1', title: 'Laudo modelo', typeName: 'Laudo', description: 'desc', eventDate: '2025-05-01',
+  sections: [
+    { id: 10, title: 'Objeto', type: 'text', content: '<p>Texto do objeto</p>', items: [] },
+    { id: 11, title: 'Fotos', type: 'photos', content: '', items: [{ id: 1, url: 'data:image/jpeg;base64,BBBB', caption: 'Fachada' }] },
+  ],
+};
+const loaded = new Map<string, LoadedDoc>();
+const fakeDocs: DocReader = {
+  search: async q => (!q.texto || refDoc.title.toLowerCase().includes(q.texto.toLowerCase()) ? [refDoc] : []),
+  load: async id => {
+    if (id !== 'ref1') throw new Error('Documento nao encontrado ou sem permissao de leitura.');
+    loaded.set(id, refDoc);
+    return refDoc;
+  },
+  cached: id => loaded.get(id),
+};
 const IMG = 'data:image/jpeg;base64,AAAA';
 const ctx: ToolContext = {
   bridge: {
@@ -17,6 +35,7 @@ const ctx: ToolContext = {
     ? ({ id, name: id, original: new Blob(['x']), width: 1, height: 1, aiData: '', aiMediaType: 'image/jpeg', thumbUrl: '' } as any)
     : undefined),
   compressForDocument: async () => IMG,
+  docs: fakeDocs,
 };
 let n = 0;
 const call = (name: string, args: any): ToolCall => ({ id: 'c' + ++n, name, arguments: args });
@@ -36,9 +55,33 @@ async function run(name: string, args: any) {
   // sanitize
   assert.equal(sanitizeHtml('a\nb<script>x</script><b onclick="y">z</b>'), 'a<br/>b<b>z</b>');
   // defs
-  assert.equal(TOOL_DEFINITIONS.length, 12);
-  assert.deepEqual(getToolsForMode('chat_only').map(t => t.name), ['listar_secoes', 'ler_secao', 'ver_foto']);
-  assert.equal(getToolsForMode('propose').length, 12);
+  assert.equal(TOOL_DEFINITIONS.length, 17);
+  assert.deepEqual(getToolsForMode('chat_only').map(t => t.name), [
+    'listar_secoes', 'ler_secao', 'ver_foto', 'buscar_documentos', 'listar_secoes_de_documento', 'ler_secao_de_documento', 'ver_foto_de_documento',
+  ]);
+  assert.equal(getToolsForMode('propose').length, 17);
+
+  // outros documentos (somente leitura)
+  const bd = JSON.parse((await executeReadOnly(call('buscar_documentos', { texto: 'laudo' }), ctx)).output);
+  assert.equal(bd.documentos[0].doc_id, 'ref1');
+  assert.equal((await executeReadOnly(call('buscar_documentos', { texto: 'zzz' }), ctx)).ok, true);
+  assert.equal((await executeReadOnly(call('ler_secao_de_documento', { doc_id: 'nope', secao_id: 10 }), ctx)).ok, false);
+  // modelo ainda nao carregado: a proposta falha com orientacao
+  assert.match(planTool(call('criar_secoes_a_partir_de', { doc_id: 'ref1' }), ctx).error!, /listar_secoes_de_documento/);
+  const lr = JSON.parse((await executeReadOnly(call('listar_secoes_de_documento', { doc_id: 'ref1' }), ctx)).output);
+  assert.equal(lr.secoes.length, 2);
+  const sr = JSON.parse((await executeReadOnly(call('ler_secao_de_documento', { doc_id: 'ref1', secao_id: 10 }), ctx)).output);
+  assert.match(sr.conteudo, /objeto/);
+  assert.equal((await executeReadOnly(call('ler_secao_de_documento', { doc_id: 'ref1', secao_id: 99 }), ctx)).ok, false);
+  const vr = await executeReadOnly(call('ver_foto_de_documento', { doc_id: 'ref1', secao_id: 11, foto_id: 1 }), ctx);
+  assert.ok(vr.ok && vr.images![0].data === 'BBBB');
+  assert.match(summarizeRefs([{ doc: refDoc, role: 'modelo' }]), /MODELO/);
+  const before = state.sections.length;
+  const cl = await run('criar_secoes_a_partir_de', { doc_id: 'ref1' });
+  assert.equal(state.sections.length, before + 2);
+  assert.deepEqual(state.sections.slice(-2).map(s => [s.title, s.type, s.content]), [['Objeto', 'text', ''], ['Fotos', 'photos', '']]);
+  assert.equal(mgr.undo(cl.p.id, ctx).length, 1);
+  assert.equal(state.sections.length, before);
 
   // criar
   const a = (await run('criar_secao', { titulo: 'Intro', tipo: 'text', conteudo: 'Ola\nmundo' })).out.secao_id;
