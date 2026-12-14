@@ -194,7 +194,12 @@ export type ToolName =
   | 'ver_foto'
   | 'anexar_fotos_na_secao'
   | 'editar_legenda'
-  | 'remover_foto';
+  | 'remover_foto'
+  | 'buscar_documentos'
+  | 'listar_secoes_de_documento'
+  | 'ler_secao_de_documento'
+  | 'ver_foto_de_documento'
+  | 'criar_secoes_a_partir_de';
 
 export type ProposalStatus = 'pending' | 'applied' | 'rejected' | 'undone' | 'failed';
 
@@ -222,8 +227,41 @@ export interface ToolResult {
   images?: Extract<ContentPart, { type: 'image' }>[];
 }
 
+export interface DocSummary {
+  id: string;
+  title: string;
+  typeName: string;
+  eventDate?: string;
+  updatedAt?: string;
+  status?: string;
+}
+
+export interface LoadedDoc extends DocSummary {
+  description: string;
+  sections: DocSection[];
+}
+
+export interface DocSearchQuery {
+  texto?: string;
+  tipo?: string;
+  /** AAAA-MM-DD (data do evento) */
+  de?: string;
+  ate?: string;
+  limite?: number;
+}
+
+/** Leitura (somente) de OUTROS documentos do SIGOP, com o RLS do usuario. */
+export interface DocReader {
+  search(q: DocSearchQuery): Promise<DocSummary[]>;
+  load(id: string): Promise<LoadedDoc>;
+  /** Documento ja carregado nesta sessao (sincrono; usado ao planejar propostas). */
+  cached(id: string): LoadedDoc | undefined;
+}
+
 export interface ToolContext {
   bridge: DocumentBridge;
+  /** Leitor de outros documentos (opcional). */
+  docs?: DocReader;
   /** Anexos do chat por id. */
   getAttachment(id: string): Attachment | undefined;
   /** Comprime o ORIGINAL com o pipeline do Editor (800px, jpeg 0.6) -> data URL. */

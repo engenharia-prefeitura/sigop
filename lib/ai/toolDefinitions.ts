@@ -3,7 +3,10 @@ import type { ChatMode, ToolDefinition, ToolName } from './types';
 const idSecao = { type: 'integer', description: 'ID numerico da secao (veja listar_secoes).' };
 const idFoto = { type: 'integer', description: 'ID numerico da foto dentro da secao (veja ler_secao).' };
 
-export const READ_ONLY_TOOLS: ToolName[] = ['listar_secoes', 'ler_secao', 'ver_foto'];
+export const READ_ONLY_TOOLS: ToolName[] = [
+  'listar_secoes', 'ler_secao', 'ver_foto',
+  'buscar_documentos', 'listar_secoes_de_documento', 'ler_secao_de_documento', 'ver_foto_de_documento',
+];
 
 export const TOOL_DEFINITIONS: ToolDefinition[] = [
   {
@@ -149,6 +152,63 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       type: 'object',
       properties: { secao_id: idSecao, foto_id: idFoto },
       required: ['secao_id', 'foto_id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'buscar_documentos',
+    description:
+      'Busca OUTROS documentos do SIGOP (somente leitura) por parte do titulo, tipo de documento e periodo da data do evento. Devolve id, titulo, tipo e datas. Use o id nas outras ferramentas *_de_documento.',
+    parameters: {
+      type: 'object',
+      properties: {
+        texto: { type: 'string', description: 'Parte do titulo.' },
+        tipo: { type: 'string', description: 'Parte do nome do tipo de documento (ex.: Laudo, Oficio).' },
+        de: { type: 'string', description: 'Data do evento a partir de (AAAA-MM-DD).' },
+        ate: { type: 'string', description: 'Data do evento ate (AAAA-MM-DD).' },
+        limite: { type: 'integer', minimum: 1, maximum: 50, description: 'Maximo de resultados (padrao 20).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'listar_secoes_de_documento',
+    description: 'Lista metadados e secoes (id, titulo, tipo, resumo, numero de fotos) de OUTRO documento do SIGOP, somente leitura.',
+    parameters: {
+      type: 'object',
+      properties: { doc_id: { type: 'string', description: 'ID do documento (veja buscar_documentos ou as referencias do chat).' } },
+      required: ['doc_id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ler_secao_de_documento',
+    description: 'Le uma secao completa de OUTRO documento (conteudo em HTML simples e legendas das fotos), somente leitura.',
+    parameters: {
+      type: 'object',
+      properties: { doc_id: { type: 'string' }, secao_id: idSecao },
+      required: ['doc_id', 'secao_id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ver_foto_de_documento',
+    description: 'Devolve uma foto (comprimida) de uma secao de OUTRO documento, somente leitura. Exige modelo com visao.',
+    parameters: {
+      type: 'object',
+      properties: { doc_id: { type: 'string' }, secao_id: idSecao, foto_id: idFoto },
+      required: ['doc_id', 'secao_id', 'foto_id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'criar_secoes_a_partir_de',
+    description:
+      "Usa OUTRO documento como MODELO de estrutura: cria no fim do documento atual uma secao vazia para cada secao do modelo, com o mesmo titulo, tipo e ordem. Antes, chame listar_secoes_de_documento para carregar o modelo. Depois preencha cada secao com editar_secao.",
+    parameters: {
+      type: 'object',
+      properties: { doc_id: { type: 'string', description: 'ID do documento usado como modelo.' } },
+      required: ['doc_id'],
       additionalProperties: false,
     },
   },

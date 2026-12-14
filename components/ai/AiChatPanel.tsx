@@ -15,7 +15,7 @@ import { runAgent } from '../../lib/ai/agentLoop';
 import { createProposalManager, ProposalManager } from '../../lib/ai/proposals';
 import { getToolsForMode } from '../../lib/ai/toolDefinitions';
 import { createAttachment, estimateImagesPerMessage, fitForProvider } from '../../lib/ai/attachments';
-import { buildSystemPrompt } from '../../lib/ai/prompt';
+import { buildSystemPrompt, RefDoc } from '../../lib/ai/prompt';
 import {
   AiConversation,
   listConversations,
@@ -25,6 +25,8 @@ import {
 import SimpleMarkdown from './SimpleMarkdown';
 import ProposalCard from './ProposalCard';
 import ModelSelect from './ModelSelect';
+import ReferencePicker, { RefChoice } from './ReferencePicker';
+import { createDocReader } from '../../lib/ai/docReader';
 import { useModelCatalog } from './useModelCatalog';
 
 export interface AiChatPanelProps {
@@ -59,6 +61,10 @@ const READ_LABELS: Record<string, string> = {
   listar_secoes: 'Consultando seções do documento...',
   ler_secao: 'Lendo seção...',
   ver_foto: 'Analisando foto do documento...',
+  buscar_documentos: 'Buscando documentos...',
+  listar_secoes_de_documento: 'Consultando seções do documento de referência...',
+  ler_secao_de_documento: 'Lendo seção do documento de referência...',
+  ver_foto_de_documento: 'Analisando foto do documento de referência...',
 };
 
 let keySeq = 0;
@@ -123,6 +129,8 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const [selected, setSelected] = useState<ModelChoice | null>(null);
   const [pickVisionSignal, setPickVisionSignal] = useState(0);
   const [ignoreNoVision, setIgnoreNoVision] = useState(false);
+  const [refs, setRefs] = useState<RefChoice[]>([]);
+  const docReader = useMemo(() => createDocReader(), []);
 
   const messagesRef = useRef<ChatMessage[]>([]);
   const attachmentsRef = useRef<Map<string, Attachment>>(new Map());
@@ -198,8 +206,9 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
       bridge: bridgeRef.current,
       getAttachment: id => attachmentsRef.current.get(id),
       compressForDocument: b => compressRef.current(b),
+      docs: docReader,
     }),
-    []
+    [docReader]
   );
 
   // --- anexos
@@ -326,7 +335,14 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
         choice,
         mode,
         tools: getToolsForMode(mode),
-        system: buildSystemPrompt(bridgeRef.current.getState(), mode),
+        system: buildSystemPrompt(
+          bridgeRef.current.getState(),
+          mode,
+          refs.flatMap((r): RefDoc[] => {
+            const doc = docReader.cached(r.id);
+            return doc ? [{ doc, role: r.role }] : [];
+          })
+        ),
         ctx: makeCtx(),
         proposals: { add: p => void managerRef.current.add(p), apply: (id, ctx) => managerRef.current.apply(id, ctx) },
         signal: controller.signal,
@@ -396,6 +412,7 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
     setManager(createProposalManager());
     setShowHistory(false);
     setIgnoreNoVision(false);
+    setRefs([]);
     if (settings) {
       setMode(settings.defaultMode);
       setSelected(settings.models.chat ?? null);
@@ -697,6 +714,7 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
                 openSignal={pickVisionSignal}
               />
             )}
+            <ReferencePicker reader={docReader} value={refs} onChange={setRefs} disabled={running} currentDocumentId={documentId} />
             {noVisionWarning && (
               <div className="rounded-lg border border-amber-300 bg-amber-50 text-amber-900 p-2 text-xs space-y-1.5">
                 <p>
