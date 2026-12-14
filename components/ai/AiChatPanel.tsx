@@ -27,6 +27,14 @@ import ProposalCard from './ProposalCard';
 import ModelSelect from './ModelSelect';
 import ReferencePicker, { RefChoice } from './ReferencePicker';
 import { createDocReader } from '../../lib/ai/docReader';
+import {
+  DOC_ACCEPT,
+  ExtractedFile,
+  MAX_CHARS_PER_MESSAGE,
+  extractFile,
+  formatFileText,
+  isDocumentFile,
+} from '../../lib/ai/fileExtract';
 import { useModelCatalog } from './useModelCatalog';
 
 export interface AiChatPanelProps {
@@ -71,10 +79,11 @@ let keySeq = 0;
 const nextKey = () => `k${Date.now().toString(36)}${keySeq++}`;
 
 function messageText(m: ChatMessage): string {
-  return m.content
-    .filter((p): p is Extract<ContentPart, { type: 'text' }> => p.type === 'text')
-    .map(p => p.text)
-    .join('\n');
+  const texts = m.content.filter((p): p is Extract<ContentPart, { type: 'text' }> => p.type === 'text');
+  // o texto extraido de arquivos nao aparece na conversa; so o nome
+  const body = texts.filter(p => !p.fileName).map(p => p.text);
+  const files = texts.filter(p => p.fileName).map(p => `📎 ${p.fileName}`);
+  return [...body, ...files].join('\n');
 }
 
 /** Reconstroi itens de UI e mensagens validas (sem imagens vazias) de uma conversa salva. */
@@ -130,6 +139,9 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const [pickVisionSignal, setPickVisionSignal] = useState(0);
   const [ignoreNoVision, setIgnoreNoVision] = useState(false);
   const [refs, setRefs] = useState<RefChoice[]>([]);
+  const [pendingFiles, setPendingFiles] = useState<(ExtractedFile & { id: string })[]>([]);
+  const [fileNotes, setFileNotes] = useState<string[]>([]);
+  const fileCounter = useRef(0);
   const docReader = useMemo(() => createDocReader(), []);
 
   const messagesRef = useRef<ChatMessage[]>([]);
@@ -214,9 +226,28 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
   // --- anexos
   const addFiles = useCallback(
     async (files: File[]) => {
-      const imgs = files.filter(f => f.type.startsWith('image/') || /\.(heic|heif)$/i.test(f.name));
-      if (!imgs.length) return;
+      const isImg = (f: File) => f.type.startsWith('image/') || /\.(heic|heif)$/i.test(f.name);
+      const imgs = files.filter(isImg);
+      const docs = files.filter(f => !isImg(f) && isDocumentFile(f));
+      if (!imgs.length && !docs.length) {
+        if (files.length) setAttachError('Formato não suportado. Anexe imagens, PDF, DOCX, XLSX, CSV, TXT ou MD.');
+        return;
+      }
       setAttachError(null);
+      for (const f of docs) {
+        try {
+          const ex = await extractFile(f);
+          setPendingFiles(prev => [...prev, { ...ex, id: `arq_${++fileCounter.current}` }]);
+          setFileNotes(prev => [...prev, ...ex.notes.map(n => `${ex.name}: ${n}`)]);
+          for (const img of ex.pageImages) {
+            const att = await createAttachment(img, ++attCounter.current);
+            attachmentsRef.current.set(att.id, att);
+            setPending(prev => [...prev, att]);
+          }
+        } catch (e: any) {
+          setAttachError(e?.message || 'Falha ao ler o arquivo.');
+        }
+      }
       for (const f of imgs) {
         try {
           const idx = ++attCounter.current;
@@ -230,6 +261,14 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
     },
     []
   );
+
+  const removePendingFile = (id: string) => {
+    setPendingFiles(prev => {
+      const next = prev.filter(f => f.id !== id);
+      if (next.length === 0) setFileNotes([]);
+      return next;
+    });
+  };
 
   const removePending = (id: string) => {
     setPending(prev => {
@@ -280,8 +319,13 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
   // --- envio
   const send = async () => {
     const text = input.trim();
-    if ((!text && pending.length === 0) || running || !ready || !chatChoice) return;
+    if ((!text && pending.length === 0 && pendingFiles.length === 0) || running || !ready || !chatChoice) return;
     const atts = pending;
+    const files = pendingFiles;
+    if (files.reduce((n, f) => n + f.chars, 0) > MAX_CHARS_PER_MESSAGE) {
+      setAttachError(`Os arquivos somam mais de ${MAX_CHARS_PER_MESSAGE.toLocaleString('pt-BR')} caracteres. Remova algum.`);
+      return;
+    }
     const choice = chatChoice;
     if (noVisionWarning) return;
     if (atts.length > estimateImagesPerMessage(choice.provider)) {
@@ -296,7 +340,7 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
 
     try {
       const parts: ContentPart[] = [];
-      let fullText = text || 'Analise as fotos anexadas.';
+      let fullText = text || (atts.length ? 'Analise as fotos anexadas.' : 'Analise os arquivos anexados.');
       if (atts.length) {
         fullText +=
           '\n\nFotos anexadas: ' +
@@ -304,6 +348,7 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
           '.';
       }
       parts.push({ type: 'text', text: fullText });
+      for (const f of files) parts.push({ type: 'text', text: formatFileText(f), fileName: f.name });
       for (const a of atts) {
         const fitted = await fitForProvider(a, choice.provider);
         parts.push({ type: 'image', attachmentId: a.id, mediaType: fitted.aiMediaType, data: fitted.aiData });
@@ -311,9 +356,12 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
       const userMsg: ChatMessage = { role: 'user', content: parts };
       if (!titleRef.current) titleRef.current = (text || 'Conversa com fotos').slice(0, 60);
 
-      setItems(prev => [...prev, { kind: 'user', key: nextKey(), text: text || '(fotos anexadas)', thumbs: atts.map(a => a.thumbUrl) }]);
+      const shown = [text || (atts.length ? '(fotos anexadas)' : '(arquivos anexados)'), ...files.map(f => `📎 ${f.name}`)].join('\n');
+      setItems(prev => [...prev, { kind: 'user', key: nextKey(), text: shown, thumbs: atts.map(a => a.thumbUrl) }]);
       setInput('');
       setPending([]);
+      setPendingFiles([]);
+      setFileNotes([]);
       setIgnoreNoVision(false);
 
       messagesRef.current = [...messagesRef.current, userMsg];
@@ -413,6 +461,8 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
     setShowHistory(false);
     setIgnoreNoVision(false);
     setRefs([]);
+    setPendingFiles([]);
+    setFileNotes([]);
     if (settings) {
       setMode(settings.defaultMode);
       setSelected(settings.models.chat ?? null);
@@ -679,6 +729,27 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
 
           {/* Composicao */}
           <div className="border-t border-slate-200 p-3 space-y-2">
+            {pendingFiles.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {pendingFiles.map(f => (
+                  <span key={f.id} className="flex items-center gap-1 rounded-md bg-slate-100 px-1.5 py-1 text-[11px] text-slate-700 max-w-[260px]" title={f.notes.join(' ')}>
+                    <span className="material-symbols-outlined !text-sm">description</span>
+                    <span className="truncate">{f.name}</span>
+                    <span className="text-slate-400">{f.chars.toLocaleString('pt-BR')} car.</span>
+                    <button type="button" onClick={() => removePendingFile(f.id)} title="Remover arquivo">
+                      <span className="material-symbols-outlined !text-sm">close</span>
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+            {fileNotes.length > 0 && (
+              <ul className="text-[11px] text-amber-800 list-disc pl-4 space-y-0.5">
+                {fileNotes.map((n, i) => (
+                  <li key={i}>{n}</li>
+                ))}
+              </ul>
+            )}
             {pending.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {pending.map(a => (
@@ -737,7 +808,7 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*,.heic,.heif"
+                accept={`image/*,.heic,.heif,${DOC_ACCEPT}`}
                 multiple
                 className="hidden"
                 onChange={e => {
@@ -746,7 +817,7 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
                 }}
               />
               <button
-                title="Anexar fotos"
+                title="Anexar fotos e arquivos (PDF, DOCX, XLSX, TXT)"
                 onClick={() => fileInputRef.current?.click()}
                 className="p-2 rounded hover:bg-slate-100 text-slate-500"
               >
@@ -773,7 +844,7 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
               ) : (
                 <button
                   onClick={send}
-                  disabled={(!input.trim() && pending.length === 0) || pending.length > maxImages || noVisionWarning}
+                  disabled={(!input.trim() && pending.length === 0 && pendingFiles.length === 0) || pending.length > maxImages || noVisionWarning}
                   title="Enviar"
                   className="p-2 rounded-lg bg-primary text-white disabled:opacity-50"
                 >

@@ -3,6 +3,7 @@ import { executeReadOnly, executeTool, planTool, sanitizeHtml } from './tools';
 import { ProposalManager } from './proposals';
 import { getToolsForMode, TOOL_DEFINITIONS } from './toolDefinitions';
 import { summarizeRefs } from './prompt';
+import { fileKind, formatFileText, truncateText } from './fileExtract';
 import type { DocReader, DocState, LoadedDoc, ToolContext, ToolCall } from './types';
 
 let state: DocState = { title: 'T', description: 'D', eventDate: '2026-01-01', typeName: 'X', sections: [] };
@@ -60,6 +61,14 @@ async function run(name: string, args: any) {
     'listar_secoes', 'ler_secao', 'ver_foto', 'buscar_documentos', 'listar_secoes_de_documento', 'ler_secao_de_documento', 'ver_foto_de_documento',
   ]);
   assert.equal(getToolsForMode('propose').length, 17);
+
+  // arquivos anexados
+  assert.deepEqual(truncateText('abcdef', 3), { text: 'abc', truncated: true });
+  assert.equal(truncateText('abc', 3).truncated, false);
+  assert.equal(fileKind({ name: 'A.PDF' }), 'pdf');
+  assert.equal(fileKind({ name: 'a.xlsx' }), 'xlsx');
+  assert.equal(fileKind({ name: 'a.exe' }), null);
+  assert.match(formatFileText({ name: 'x.pdf', kind: 'pdf', text: 'oi', chars: 2, truncated: true, pages: { read: 1, total: 3 }, notes: [], pageImages: [] }), /\[Arquivo: x\.pdf \| 1\/3 páginas \| texto truncado\]/);
 
   // outros documentos (somente leitura)
   const bd = JSON.parse((await executeReadOnly(call('buscar_documentos', { texto: 'laudo' }), ctx)).output);

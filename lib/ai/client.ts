@@ -218,7 +218,14 @@ export interface AiConversation {
 export function stripImagesForStorage(messages: ChatMessage[]): ChatMessage[] {
   return messages.map((m) => ({
     ...m,
-    content: m.content.map((p) => (p.type === 'image' ? { ...p, data: '' } : p)),
+    content: m.content.map((p) => {
+      if (p.type === 'image') return { ...p, data: '' };
+      // texto extraido de arquivos anexados nao e gravado (so o nome, como lembrete)
+      if (p.type === 'text' && p.fileName) {
+        return { ...p, text: `[Arquivo: ${p.fileName} - o texto extraído não é salvo na conversa; anexe novamente se precisar]` };
+      }
+      return p;
+    }),
   }));
 }
 

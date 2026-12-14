@@ -61,7 +61,8 @@ export interface ModelInfo {
 export type ChatMode = 'chat_only' | 'propose' | 'autonomous';
 
 export type ContentPart =
-  | { type: 'text'; text: string }
+  /** fileName: texto extraido de um arquivo anexado (PDF/DOCX/XLSX/TXT); nao e gravado nas conversas. */
+  | { type: 'text'; text: string; fileName?: string }
   /** data = base64 SEM prefixo data:. attachmentId liga ao anexo original. */
   | { type: 'image'; attachmentId: string; mediaType: string; data: string };
 
