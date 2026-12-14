@@ -24,6 +24,8 @@ import {
 } from '../../lib/ai/client';
 import SimpleMarkdown from './SimpleMarkdown';
 import ProposalCard from './ProposalCard';
+import ModelSelect from './ModelSelect';
+import { useModelCatalog } from './useModelCatalog';
 
 export interface AiChatPanelProps {
   open: boolean;
@@ -118,6 +120,9 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const [history, setHistory] = useState<AiConversation[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [persistError, setPersistError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<ModelChoice | null>(null);
+  const [pickVisionSignal, setPickVisionSignal] = useState(0);
+  const [ignoreNoVision, setIgnoreNoVision] = useState(false);
 
   const messagesRef = useRef<ChatMessage[]>([]);
   const attachmentsRef = useRef<Map<string, Attachment>>(new Map());
@@ -142,6 +147,7 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
         if (!alive) return;
         setSettings(s);
         setMode(s.defaultMode);
+        setSelected(s.models.chat ?? null);
       })
       .catch(e => alive && setSettingsError(e?.message || 'Não foi possível carregar as configurações de IA.'));
     return () => {
@@ -176,9 +182,11 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
   }, [open, documentId, refreshHistory]);
 
   const ready = !!settings && !!settings.models.chat && settings.privacyAccepted;
-  const chatChoice = settings?.models.chat;
-  const visionChoice: ModelChoice | undefined = settings?.models.vision || chatChoice;
-  const activeChoice = pending.length > 0 ? visionChoice : chatChoice;
+  const chatChoice: ModelChoice | undefined = selected ?? settings?.models.chat;
+  const catalog = useModelCatalog(open && ready);
+  const activeChoice = chatChoice;
+  const modelVision = catalog.visionOf(chatChoice);
+  const noVisionWarning = pending.length > 0 && modelVision === false && !ignoreNoVision;
   const maxImages = activeChoice ? estimateImagesPerMessage(activeChoice.provider) : 5;
   const proposalMap = useMemo(() => new Map(proposals.map(p => [p.id, p])), [proposals]);
   const pendingProposals = proposals.filter(p => p.status === 'pending');
@@ -215,7 +223,11 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
   );
 
   const removePending = (id: string) => {
-    setPending(prev => prev.filter(a => a.id !== id));
+    setPending(prev => {
+      const next = prev.filter(a => a.id !== id);
+      if (next.length === 0) setIgnoreNoVision(false);
+      return next;
+    });
     attachmentsRef.current.delete(id);
   };
 
@@ -261,7 +273,8 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
     const text = input.trim();
     if ((!text && pending.length === 0) || running || !ready || !chatChoice) return;
     const atts = pending;
-    const choice = atts.length > 0 && visionChoice ? visionChoice : chatChoice;
+    const choice = chatChoice;
+    if (noVisionWarning) return;
     if (atts.length > estimateImagesPerMessage(choice.provider)) {
       setAttachError(`Este provedor aceita até ${estimateImagesPerMessage(choice.provider)} imagens por mensagem. Remova algumas.`);
       return;
@@ -292,9 +305,21 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
       setItems(prev => [...prev, { kind: 'user', key: nextKey(), text: text || '(fotos anexadas)', thumbs: atts.map(a => a.thumbUrl) }]);
       setInput('');
       setPending([]);
+      setIgnoreNoVision(false);
 
-      const sendMessages = [...messagesRef.current, userMsg];
-      messagesRef.current = sendMessages;
+      messagesRef.current = [...messagesRef.current, userMsg];
+      // Modelo sem visao: imagens de mensagens anteriores seguem como texto (so no envio, o historico fica intacto).
+      const sendMessages: ChatMessage[] =
+        modelVision === false
+          ? messagesRef.current.map(m => ({
+              ...m,
+              content: m.content.map(p =>
+                p.type === 'image'
+                  ? ({ type: 'text', text: `[imagem ${p.attachmentId} omitida: o modelo atual não lê imagens]` } as ContentPart)
+                  : p
+              ),
+            }))
+          : messagesRef.current;
 
       const gen = runAgent({
         messages: sendMessages,
@@ -370,7 +395,11 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
     setAttachError(null);
     setManager(createProposalManager());
     setShowHistory(false);
-    if (settings) setMode(settings.defaultMode);
+    setIgnoreNoVision(false);
+    if (settings) {
+      setMode(settings.defaultMode);
+      setSelected(settings.models.chat ?? null);
+    }
   };
 
   const resume = (conv: AiConversation) => {
@@ -656,6 +685,36 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
                 {!attachError && pending.length > maxImages && ' - remova algumas para enviar'}
               </p>
             )}
+            {chatChoice && (
+              <ModelSelect
+                value={chatChoice}
+                onChange={c => {
+                  setSelected(c);
+                  setIgnoreNoVision(false);
+                }}
+                catalog={catalog}
+                disabled={running}
+                openSignal={pickVisionSignal}
+              />
+            )}
+            {noVisionWarning && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 text-amber-900 p-2 text-xs space-y-1.5">
+                <p>
+                  O modelo <strong>{chatChoice?.model}</strong> não lê imagens. Escolha um modelo com visão para analisar as fotos anexadas.
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => setPickVisionSignal(n => n + 1)}
+                    className="px-2 py-1 rounded bg-primary text-white font-semibold"
+                  >
+                    Escolher modelo com visão
+                  </button>
+                  <button onClick={() => setIgnoreNoVision(true)} className="px-2 py-1 rounded border border-amber-400 hover:bg-amber-100">
+                    Enviar mesmo assim
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="flex items-end gap-2">
               <input
                 ref={fileInputRef}
@@ -696,7 +755,7 @@ const AiChatPanel: React.FC<AiChatPanelProps> = ({
               ) : (
                 <button
                   onClick={send}
-                  disabled={(!input.trim() && pending.length === 0) || pending.length > maxImages}
+                  disabled={(!input.trim() && pending.length === 0) || pending.length > maxImages || noVisionWarning}
                   title="Enviar"
                   className="p-2 rounded-lg bg-primary text-white disabled:opacity-50"
                 >
