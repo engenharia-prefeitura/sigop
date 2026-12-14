@@ -23,11 +23,14 @@ import type {
 
 type Msg = { type: 'success' | 'error' | 'info'; text: string } | null;
 
+// Modelo unico: continua gravado em models.chat. Os papeis antigos (writer/reviewer/vision) sao ignorados, mas nao apagados.
 const FUNCTIONS: { key: AiFunctionKey; label: string; desc: string; icon: string }[] = [
-  { key: 'chat', label: 'Chat e planejamento', desc: 'Conversa, entendimento do pedido e planejamento das ações.', icon: 'chat' },
-  { key: 'writer', label: 'Redação', desc: 'Escrita e reescrita dos textos técnicos do documento.', icon: 'edit_note' },
-  { key: 'vision', label: 'Visão (fotos)', desc: 'Análise e legendagem das fotos. Exige modelo com visão.', icon: 'image_search' },
-  { key: 'reviewer', label: 'Revisão', desc: 'Revisão de texto, coerência e ortografia.', icon: 'fact_check' },
+  {
+    key: 'chat',
+    label: 'Modelo padrão',
+    desc: 'Usado em todas as conversas. Você pode trocar o modelo no próprio chat, a cada conversa. Para analisar fotos, escolha um modelo com visão.',
+    icon: 'chat',
+  },
 ];
 
 const MODES: { id: ChatMode; label: string; desc: string }[] = [
@@ -344,24 +347,6 @@ const AiSettings: React.FC = () => {
     fetchModels(provider, baseUrlFor(provider));
   };
 
-  const useSameForAll = () => {
-    const src = settings.models.chat;
-    if (!src?.provider || !src.model) {
-      return setSaveMsg({ type: 'error', text: 'Escolha primeiro o provedor e o modelo de "Chat e planejamento".' });
-    }
-    const list = modelsByProvider[src.provider] || [];
-    const hasVision = list.find((m) => m.id === src.model)?.vision;
-    const next = { ...settings.models };
-    (['writer', 'reviewer'] as AiFunctionKey[]).forEach((k) => (next[k] = { ...src }));
-    if (hasVision) next.vision = { ...src };
-    setSettings((s) => ({ ...s, models: next }));
-    setSaveMsg(
-      hasVision
-        ? { type: 'info', text: 'Mesmo modelo aplicado a todas as funções. Lembre-se de salvar.' }
-        : { type: 'info', text: 'Aplicado a chat, redação e revisão. O modelo escolhido não tem visão, então a função Visão não foi alterada.' }
-    );
-  };
-
   const handleSaveSettings = async () => {
     if (!settings.privacyAccepted) {
       return setSaveMsg({ type: 'error', text: 'Aceite o aviso de privacidade para salvar.' });
@@ -428,7 +413,7 @@ const AiSettings: React.FC = () => {
           <span className="material-symbols-outlined text-primary">smart_toy</span> Assistente de IA
         </h1>
         <p className="text-sm text-slate-500 mt-1">
-          Configure o provedor, a chave de API e o modelo usado em cada função. Você usa a sua própria chave.
+          Configure o provedor, a chave de API e o modelo padrão do chat. Você usa a sua própria chave.
         </p>
       </div>
 
@@ -551,13 +536,10 @@ const AiSettings: React.FC = () => {
         </div>
       </section>
 
-      {/* 2. Modelo por funcao */}
+      {/* 2. Modelo padrao */}
       <section className={cardCls}>
         <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-          <h2 className="font-bold text-lg text-slate-800 dark:text-white">2. Modelo por função</h2>
-          <button className={btnSecondary} onClick={useSameForAll} disabled={configuredIds.length === 0}>
-            <span className="material-symbols-outlined text-base">content_copy</span> Usar o mesmo modelo para tudo
-          </button>
+          <h2 className="font-bold text-lg text-slate-800 dark:text-white">2. Modelo padrão</h2>
         </div>
         <p className="text-sm text-slate-500 mb-4">
           Só aparecem provedores com chave configurada. As sugestões abaixo são apenas dicas: o modelo precisa existir na lista do provedor.
@@ -692,7 +674,7 @@ const AiSettings: React.FC = () => {
         <div className="flex items-start gap-2 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 p-3 text-sm text-amber-900 dark:text-amber-200">
           <span className="material-symbols-outlined text-base mt-0.5">privacy_tip</span>
           <p>
-            Ao usar o assistente, os textos e as fotos das obras e dos documentos são enviados ao provedor de IA que você escolheu.
+            Ao usar o assistente, os textos, as fotos, os documentos e os anexos (PDF, Word, Excel e outros) das obras e dos documentos são enviados ao provedor de IA que você escolheu.
             Esses dados passam a ser tratados conforme os termos e a política de privacidade desse provedor. Não envie informações
             que você não tenha autorização para compartilhar.
           </p>
@@ -707,7 +689,7 @@ const AiSettings: React.FC = () => {
               setSaveMsg(null);
             }}
           />
-          <span>Entendo e aceito que textos e fotos serão enviados ao provedor de IA escolhido.</span>
+          <span>Entendo e aceito que textos, fotos, documentos e anexos serão enviados ao provedor de IA escolhido.</span>
         </label>
 
         <div className="mt-4 flex flex-wrap items-center gap-3">
